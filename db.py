@@ -1112,14 +1112,10 @@ def save_coiled_bases(
             "base_days": _clean(r.get("base_days")),
             "atr_pct": _clean(r.get("atr_pct")),
             "ext_ema20": _clean(r.get("ext_ema20")),
-            # Leaders at rest is the top 20 of this table by mom12_1, so the
-            # ranked list needs no table of its own.
             "mom12_1": _clean(r.get("mom12_1")),
-            # Everything below is stored so a read is a plain SELECT. The UI
-            # renders these and must not re-derive them: rest_rank in
-            # particular is assigned by position.leaders_at_rest, and
-            # re-sorting by mom12_1 on read would silently disagree with it
-            # whenever a name has no 12-1 reading (those rank last, not out).
+            # Everything below is stored so a read is a plain SELECT.
+            # rest_rank is no longer assigned (Leaders at rest retired); the
+            # column stays for older rows.
             "rest_rank": _int(r.get("rest_rank")),
             "coil_days": _int(r.get("coil_days")),
             # Postgres column is still named `recommended`. The API renames it
@@ -1443,12 +1439,13 @@ def get_lists() -> dict:
     setups = get_setups(setup_date) if setup_date else []
     coils = get_coiled_bases(coil_date) if coil_date else []
 
-    # rest_rank is the only source of the list. No rank on any row means no
-    # coil passed position.leaders_at_rest's entry test that night; re-sorting
-    # the pool by mom12_1 here would resurrect the names the test excluded.
+    # Other coils = every coil not in that session's Sector agrees, closest to
+    # the breakout level first (server._other_coils). Setups from an earlier
+    # session do not remove a name from tonight's list.
+    agree = {r.get("symbol") for r in setups} if setup_date == coil_date else set()
     ranked = sorted(
-        (r for r in coils if r.get("rest_rank") is not None),
-        key=lambda r: r["rest_rank"],
+        (r for r in coils if r.get("symbol") not in agree),
+        key=lambda r: (r.get("to_trigger") is None, r.get("to_trigger") or 0),
     )
 
     # Enrich with earnings trend from fundamentals cache
