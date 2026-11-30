@@ -1438,6 +1438,11 @@ def get_lists() -> dict:
     scan = get_all_sectors_latest(scan_date) if scan_date else []
     setups = get_setups(setup_date) if setup_date else []
     coils = get_coiled_bases(coil_date) if coil_date else []
+    # Setups more than two sessions behind the coil list are history, not
+    # context for tonight's coils. dates.setups still says when the last was.
+    recent = get_coiled_bases_dates(3) if coil_date and setup_date else []
+    if setups and recent and setup_date < recent[-1]:
+        setups = []
 
     # Other coils = every coil not in that session's Sector agrees, closest to
     # the breakout level first (server._other_coils). Setups from an earlier
