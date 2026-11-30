@@ -41,6 +41,9 @@ CACHE_TTL = 30
 LIVE_CAP = 25             # current-price lookups per refresh
 BROAD_OPEN = 0.0075       # median liquid stock opening this far up = a broad gap-up morning
 FILINGS_TTL = 5 * 60
+CRASH_MIN = 0.10          # single-session fall that counts as a recent crash
+CRASH_LOOKBACK = 30       # sessions
+CRASH_CORP = 0.35         # falls beyond this are usually splits/bonuses, not crashes
 GLOBAL_MIN = 0.01         # driver rise since the previous Indian close that earns the tag
 GLOBAL_TTL = 15 * 60
 # attic/gap_global.py: industry (sector_map basic_industry) -> overnight global driver.
@@ -80,6 +83,13 @@ BACKTEST = {
         "median_pct": -0.96, "win_pct": 33.0,
         "by_year": {"2024": -0.99, "2025": -0.66, "2026": -1.00},
         "other_trades": 1734, "other_median_pct": 0.09, "other_win_pct": 51.0,
+    },
+    # attic/gap_crash.py: a 10%+ single-session fall within the prior 30 sessions.
+    "recent_crash": {
+        "threshold_pct": CRASH_MIN * 100, "lookback": CRASH_LOOKBACK,
+        "trades": 690, "blowup_pct": 9.6, "other_blowup_pct": 4.7,
+        "top_median_pct": -0.25, "top_other_median_pct": 0.07,
+        "heavy_vol_median_pct": -0.25, "heavy_vol_other_median_pct": 0.75,
     },
     # attic/gap_global.py: every downtrend gap-up in a driver-linked industry.
     "global_driver": {
@@ -179,6 +189,12 @@ def _base(raw: pd.DataFrame) -> pd.DataFrame:
         "hist_close": g["close"].last(),
         "hist_date": g["date"].last(),
     }).reset_index()
+    recent = (d.drop_duplicates(["symbol", "date"]).reset_index(drop=True)
+              .assign(ret=lambda x: x["close"] / x["prev_close"] - 1)
+              .groupby("symbol").tail(CRASH_LOOKBACK))
+    crashes = recent[(recent["ret"] <= -CRASH_MIN) & (recent["ret"] > -CRASH_CORP)]
+    worst = (crashes.sort_values("ret").drop_duplicates("symbol")[["symbol", "date", "ret"]])
+    out = out.merge(worst.rename(columns={"date": "crash_date", "ret": "crash_ret"}), on="symbol", how="left")
     days = sorted(pd.to_datetime(pd.Series(d["date"].unique())).dt.date)[-5:]
     _base_cache.update(key=key, frame=out, days=days)
     return out
@@ -338,6 +354,41 @@ def _first_bar_volumes(symbols: list[str]) -> dict[str, float]:
     return out
 
 
+def _first_red_bars(symbols: list[str]) -> dict[str, float]:
+    """Close of the first 5-minute bar from 09:20 that closes below its open,
+    before 11:00 (Groww). The shadow entry in attic/gap_entry.py; a symbol
+    with no such bar is left out (no trade)."""
+    if not symbols:
+        return {}
+    try:
+        client = fetch._get_groww_client()
+    except Exception as exc:
+        print(f"gapfade red bar: {exc}")
+        return {}
+    day = _now_ist().strftime("%Y-%m-%d")
+    out = {}
+    for sym in symbols:
+        try:
+            c = client.get_historical_candles(
+                exchange="NSE", segment="CASH", groww_symbol=f"NSE-{sym}",
+                start_time=f"{day} 09:20:00", end_time=f"{day} 11:00:00",
+                candle_interval="5minute")
+            rows = (c.get("candles") if isinstance(c, dict) else c) or []
+            for t, o, _h, _l, cl, *_ in rows:
+                ts = pd.to_datetime(t, unit="s") if isinstance(t, (int, float)) else pd.to_datetime(t)
+                if ts.tzinfo is not None:
+                    ts = ts.tz_convert("Asia/Kolkata")
+                if ts.strftime("%H:%M") >= "11:00":
+                    break
+                if o is not None and cl is not None and cl < o:
+                    out[sym] = float(cl)
+                    break
+        except Exception as exc:
+            print(f"gapfade red bar {sym}: {exc}")
+        time.sleep(0.2)
+    return out
+
+
 def _fno() -> set[str]:
     s = filing_facts.fno_symbols()
     if s:
@@ -411,6 +462,8 @@ def scan(raw: pd.DataFrame) -> dict:
         "from_open_pct": num(r.from_open_pct),
         "filing": filings.get(r.symbol),
         "global_move": _global_tag(r.symbol, moves),
+        "crash": None if pd.isna(r.crash_ret) else {
+            "date": str(pd.Timestamp(r.crash_date).date()), "ret_pct": num(r.crash_ret * 100, 1)},
     } for r in hits.itertuples()]
 
     return {
@@ -506,6 +559,7 @@ def log_exits() -> dict:
     prices: dict[str, float] = {}
     for i in range(0, len(symbols), LIVE_CAP):
         prices.update(_live_prices(symbols[i:i + LIVE_CAP]))
+    red = _first_red_bars(symbols)
     now, closed = _now_ist().isoformat(), 0
     for r in open_rows:
         px = prices.get(r["symbol"])
@@ -513,11 +567,15 @@ def log_exits() -> dict:
             continue
         entry = float(r["entry_price"])
         ret = (entry - px) / entry * 100
-        if db.set_gap_fade_exit(today, r["symbol"], {
-                "exit_price": round(px, 2), "exit_at": now, "short_ret_pct": round(ret, 3)}):
+        fields = {"exit_price": round(px, 2), "exit_at": now, "short_ret_pct": round(ret, 3)}
+        if r["symbol"] in red:
+            red_px = red[r["symbol"]]
+            fields.update(red_entry=round(red_px, 2), red_ret_pct=round((red_px - px) / red_px * 100, 3))
+        if db.set_gap_fade_exit(today, r["symbol"], fields):
             closed += 1
     _record_cache["at"] = 0.0
-    return {"status": "ok", "session": today, "closed": closed, "unpriced": len(open_rows) - closed}
+    return {"status": "ok", "session": today, "closed": closed,
+            "unpriced": len(open_rows) - closed, "red_bar": len(red)}
 
 
 def _summary(rets: list[float]) -> dict | None:
@@ -552,6 +610,8 @@ def record() -> dict | None:
         "cost_bps": BACKTEST["cost_bps"],
         "top": _summary(net([r for r in done if r.get("top")])),
         "vol_top": _summary(net([r for r in done if (r.get("vol_rank") or 99) <= TOP_N])),
+        "red_top": _summary([float(r["red_ret_pct"]) - cost for r in done
+                             if r.get("top") and r.get("red_ret_pct") is not None]),
         "all": _summary(net(done)),
         "recent": [{"date": d, "picks": sessions[d]} for d in sorted(sessions, reverse=True)[:10]],
     }

@@ -2071,15 +2071,27 @@ def api_telegram_delete_webhook():
 @app.get("/api/scanners")
 def api_scanners():
     """Latest scanner results (cached from the most recent scan)."""
-    intraday = _scanner_cache.get("intraday", {})
+    intraday = dict(_scanner_cache.get("intraday", {}))
     eod = _scanner_cache.get("eod", {})
-    return jsonify({**intraday, **eod})
+    changes = intraday.pop("_changes", {}) or {}
+    try:
+        broke = flags._broke_out_all(engine.coil_stocks)
+    except Exception as exc:
+        print(f"scanners broke_out: {exc}")
+        broke = {}
+    broke_out = sorted(
+        ({"symbol": s, "since": f["since"], "vol_x": f["vol_x"], "detail": f["detail"],
+          "note": f["note"], "pchange": changes.get(s)} for s, f in broke.items()),
+        key=lambda r: r["since"], reverse=True)
+    return jsonify({**intraday, **eod, "broke_out": broke_out})
 
 
 @app.get("/api/scanners/intraday")
 def api_scanners_intraday():
     """Latest intraday scanner results."""
-    return jsonify(_scanner_cache.get("intraday", {}))
+    out = dict(_scanner_cache.get("intraday", {}))
+    out.pop("_changes", None)
+    return jsonify(out)
 
 
 @app.get("/api/scanners/eod")

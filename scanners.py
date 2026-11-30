@@ -13,6 +13,10 @@ Scanners
 3. momentum_streaks — 3+ consecutive up days, cumulative gain > 5%
 4. breakouts_52w    — stocks at/near 52-week high with volume
 5. sector_pulse     — which sectors are hot today
+6. stock_moves      — 5%+ gainers whose own move beat their sector's median by
+                      5%+ (turnover >= 10 cr), with the filing or deal that
+                      coincided. ~13 a day over the last year, at most 38,
+                      where plain 5%+ gainers reached 658 on rally days.
 """
 
 from __future__ import annotations
@@ -28,6 +32,9 @@ import fetch
 
 MIN_PRICE = 10.0
 MIN_TURN_LACS = 100.0
+OWN_MOVE_MIN = 5.0          # % above the sector's median move
+OWN_MOVE_TURN_LACS = 1000.0  # 10 cr 20-day median turnover
+NOTABLE_PCT = 3.0           # moves either way exposed for the watchlist strip
 
 
 # --------------------------------------------------------------------------
@@ -300,6 +307,69 @@ def sector_pulse(live: pd.DataFrame, uni: pd.DataFrame) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
+# 6. Stock-specific moves
+# --------------------------------------------------------------------------
+
+def stock_moves(live: pd.DataFrame, uni: pd.DataFrame, filings: dict | None,
+                deals: dict | None) -> list[dict]:
+    """5%+ gainers that beat their sector's median move by OWN_MOVE_MIN points."""
+    m = live.merge(uni[["symbol", "med_turn20", "sector"]], on="symbol")
+    m = m[m["pchange"].notna()].copy()
+    if m.empty:
+        return []
+    mkt = float(m["pchange"].median())
+    # Peers exclude the stock itself; fewer than 3 peers falls back to the market.
+    m["sec_med"] = np.nan
+    for sec, idx in m.groupby("sector").groups.items():
+        if sec == "Unknown":
+            continue
+        vals = m.loc[idx, "pchange"].to_numpy()
+        if len(vals) < 4:
+            continue
+        for pos, i in enumerate(idx):
+            m.at[i, "sec_med"] = float(np.median(np.delete(vals, pos)))
+    m["ref"] = m["sec_med"].fillna(mkt)
+    m["own"] = m["pchange"] - m["ref"]
+    m = m[(m["pchange"] >= 5.0) & (m["own"] >= OWN_MOVE_MIN)
+          & (m["med_turn20"] >= OWN_MOVE_TURN_LACS)]
+    m = m.sort_values("own", ascending=False).head(40)
+
+    out = []
+    for _, r in m.iterrows():
+        fl = (filings or {}).get(r["symbol"], [])
+        dl = (deals or {}).get(r["symbol"], [])
+        f, d = (fl[0] if fl else None), (dl[0] if dl else None)
+        out.append({
+            "symbol": r["symbol"],
+            "ltp": float(r["ltp"]),
+            "pchange": round(float(r["pchange"]), 2),
+            "own_pct": round(float(r["own"]), 2),
+            "sector_median": None if pd.isna(r["sec_med"]) else round(float(r["sec_med"]), 2),
+            "market_median": round(mkt, 2),
+            "turnover_cr": round(float(r["med_turn20"]) / 100, 1),
+            "sector": r["sector"],
+            "filing": None if f is None else {
+                k: f.get(k) for k in ("date", "time", "category", "importance", "title", "url")},
+            "deal": None if d is None else {
+                k: d.get(k) for k in ("kind", "side", "client", "value_cr")},
+        })
+    return out
+
+
+def _reasons(prev_day, today) -> tuple[dict | None, dict | None]:
+    """Filings since the previous close and today's bulk/block deals (None = unavailable)."""
+    import movers
+    try:
+        sess = fetch.NSESession(timeout=20, retries=2)
+    except Exception as exc:
+        print(f"[scanners] NSE session unavailable: {exc}")
+        return None, None
+    day = pd.Timestamp(today)
+    return (movers._filings_by_symbol(sess, pd.Timestamp(prev_day), day),
+            movers._deals_by_symbol(sess, day))
+
+
+# --------------------------------------------------------------------------
 # Combined intraday scan
 # --------------------------------------------------------------------------
 
@@ -311,7 +381,7 @@ def intraday_all(on_progress=None) -> dict:
     now = db.now_ist()
     today = now.date()
 
-    uni, _ = _liquid_eq(today - timedelta(days=1))
+    uni, raw = _liquid_eq(today - timedelta(days=1))
     print(f"[scanners] universe: {len(uni)} liquid names")
 
     # Shared snapshot — the circuit scan runs on the same schedule and reuses
@@ -324,11 +394,15 @@ def intraday_all(on_progress=None) -> dict:
             "unusual_volume": [],
             "big_movers": [],
             "sector_pulse": [],
+            "stock_moves": [],
+            "notable_changes": {},
         }
 
     # Volume for unusual_volume comes from a bounded per-symbol fetch; the
     # batch snapshot carries no volume. big_movers/sector_pulse use pchange.
     live_vol = augment_with_volume(live, uni)
+    filings, deals = _reasons(raw["date"].max(), today)
+    ch = live.dropna(subset=["pchange"])
 
     return {
         "as_of": today.isoformat(),
@@ -336,6 +410,12 @@ def intraday_all(on_progress=None) -> dict:
         "unusual_volume": unusual_volume(live_vol, uni),
         "big_movers": big_movers(live, uni),
         "sector_pulse": sector_pulse(live, uni),
+        "stock_moves": stock_moves(live, uni, filings, deals),
+        "filings_checked": filings is not None,
+        "deals_checked": deals is not None,
+        "notable_changes": {r.symbol: round(float(r.pchange), 2) for r in ch.itertuples()
+                            if abs(r.pchange) >= NOTABLE_PCT},
+        "_changes": {r.symbol: round(float(r.pchange), 2) for r in ch.itertuples()},
     }
 
 

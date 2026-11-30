@@ -2063,8 +2063,11 @@ def get_commodity_news(days: int = 14, limit: int = 600) -> list[dict] | None:
 # );
 # ALTER TABLE gap_fade_log ADD COLUMN IF NOT EXISTS early_vol NUMERIC;
 # ALTER TABLE gap_fade_log ADD COLUMN IF NOT EXISTS vol_rank INT;
+# ALTER TABLE gap_fade_log ADD COLUMN IF NOT EXISTS red_entry NUMERIC;
+# ALTER TABLE gap_fade_log ADD COLUMN IF NOT EXISTS red_ret_pct NUMERIC;
 
 GAP_FADE_NEW_COLS = ("early_vol", "vol_rank")
+GAP_FADE_RED_COLS = ("red_entry", "red_ret_pct")
 
 
 def save_gap_fade_entries(rows: list[dict]) -> int | None:
@@ -2094,8 +2097,16 @@ def save_gap_fade_entries(rows: list[dict]) -> int | None:
 def set_gap_fade_exit(session_date: str, symbol: str, fields: dict) -> bool:
     client = get_client()
     try:
-        (client.table("gap_fade_log").update(fields)
-         .eq("session_date", session_date).eq("symbol", symbol).execute())
+        try:
+            (client.table("gap_fade_log").update(fields)
+             .eq("session_date", session_date).eq("symbol", symbol).execute())
+        except Exception as e:
+            if not any(c in str(e) for c in GAP_FADE_RED_COLS):
+                raise
+            print("gap_fade_log: red_entry/red_ret_pct columns missing; saved without them")
+            fields = {k: v for k, v in fields.items() if k not in GAP_FADE_RED_COLS}
+            (client.table("gap_fade_log").update(fields)
+             .eq("session_date", session_date).eq("symbol", symbol).execute())
         return True
     except Exception as e:
         print(f"set gap fade exit {symbol}: {e}")
