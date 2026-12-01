@@ -246,6 +246,53 @@ def reactions(raw: pd.DataFrame, events: list[dict]) -> list[dict]:
     return rows
 
 
+# --------------------------------------------------------------------------
+# Upcoming results (NSE event calendar)
+# --------------------------------------------------------------------------
+
+EVENT_CALENDAR = fetch.BASE + "/api/event-calendar?index=equities&from_date={frm}&to_date={to}"
+EVENT_REFERER = fetch.BASE + "/companies-listing/corporate-filings-event-calendar"
+UPCOMING_DAYS = 30
+UPCOMING_TTL = 6 * 3600
+_upcoming: dict = {"at": 0.0, "by": {}, "busy": False}
+
+
+def _fetch_upcoming() -> None:
+    try:
+        now = _now()
+        url = EVENT_CALENDAR.format(frm=now.strftime("%d-%m-%Y"),
+                                    to=(now + timedelta(days=UPCOMING_DAYS)).strftime("%d-%m-%Y"))
+        rows = fetch.NSESession(timeout=30, retries=2).get_json(url, referer=EVENT_REFERER)
+        by: dict[str, str] = {}
+        for r in rows if isinstance(rows, list) else []:
+            if "result" not in (r.get("purpose") or "").lower():
+                continue
+            try:
+                day = datetime.strptime(r.get("date") or "", "%d-%b-%Y").strftime("%Y-%m-%d")
+            except ValueError:
+                continue
+            sym = (r.get("symbol") or "").strip().upper()
+            if sym and (sym not in by or day < by[sym]):
+                by[sym] = day
+        _upcoming.update(at=time.time(), by=by)
+    except Exception as exc:
+        print(f"upcoming results: {exc}")
+        _upcoming["at"] = time.time() - UPCOMING_TTL + 15 * 60
+    finally:
+        _upcoming["busy"] = False
+
+
+def upcoming() -> dict[str, str]:
+    """Symbol -> next board-meeting date for results. Never blocks on NSE."""
+    with _lock:
+        stale = time.time() - _upcoming["at"] > UPCOMING_TTL
+        if stale and not _upcoming["busy"]:
+            _upcoming["busy"] = True
+            threading.Thread(target=_fetch_upcoming, daemon=True).start()
+    today = _now().strftime("%Y-%m-%d")
+    return {s: d for s, d in _upcoming["by"].items() if d >= today}
+
+
 _rows_cache: dict = {"key": None, "at": 0.0, "rows": None}
 
 

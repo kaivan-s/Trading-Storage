@@ -37,6 +37,7 @@ import panel as pnl
 import scan as sc
 import stocks as stk
 import position as posscan
+import results_reactions as rr
 import technicals as tech
 import movers as mv
 import drivers as drv
@@ -629,6 +630,17 @@ def api_me():
     return jsonify(auth.me_payload())
 
 
+def _attach_results_due(*groups: list[dict]) -> None:
+    """results_on / results_in (weekdays from today) from NSE's board-meeting calendar."""
+    due = rr.upcoming()
+    today = np.datetime64(date.today())
+    for rows in groups:
+        for r in rows or []:
+            day = due.get(r.get("symbol"))
+            r["results_on"] = day
+            r["results_in"] = int(np.busday_count(today, np.datetime64(day))) if day else None
+
+
 @app.get("/api/status")
 def api_status():
     return jsonify(engine.snapshot())
@@ -696,6 +708,7 @@ def api_dashboard():
                        "after the close.",
         }), 202
 
+    _attach_results_due(lists["coil"], lists["rest"], lists["buys"])
     return jsonify({
         **snap,
         "status": "ready",
