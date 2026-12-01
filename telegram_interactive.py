@@ -718,7 +718,7 @@ def _fmt_report_full(data: dict) -> str:
         lines.append(f"   RSI: {rsi:.0f}")
     pos_hi = m.get("pos_hi")
     if pos_hi is not None:
-        lines.append(f"   Position: {pos_hi * 100:.0f}% of 85-day range")
+        lines.append(f"   Position: {pos_hi * 100:.0f}% of 52-week high")
 
     # Volume & Flow
     lines.append(f"\n📊 <b>Volume & Flow</b>")

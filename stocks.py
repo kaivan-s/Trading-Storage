@@ -29,7 +29,10 @@ class CoilParams:
     Starting values. Same warning as the sector thresholds: these were reasoned,
     not measured. Run the backtest before believing any of them.
     """
-    high_lookback: int = 85         # ~4 months, matching the usual breakout scan
+    # 52 weeks. Was 85; attic/coil_params.py (Aug 2024 - Nov 2026): coils near
+    # an 85-day high but 15%+ under the 52-week high lagged the market at 40
+    # sessions (-0.2%), and the 52-week window beat 85 days in both halves.
+    high_lookback: int = 250
     near_high_min: float = 0.85     # at least 85% of the period high…
     # near_high_max is NOT an extension filter. A flat base sits at its highs by
     # definition; excluding those threw away the cleanest setups in the first
@@ -208,7 +211,7 @@ FILTER_ORDER = ["price", "trend", "pos", "rsi", "ext", "vol", "range"]
 FILTER_TEXT = {
     "price": "Price is at least ₹20",
     "trend": "Close above the 50-EMA, and the 50 above the 200 (uptrend)",
-    "pos": "At 85–99% of the 85-day high — near it, not through it",
+    "pos": "At 85–99% of the 52-week high — near it, not through it",
     "rsi": "RSI between 45 and 68 — trend intact, move not already spent",
     "ext": "Within 6% of the 20-EMA (not extended)",
     "vol": "5-day volume at or below the 20-day average (dry-up)",

@@ -171,7 +171,7 @@ def explain(report: dict) -> str:
 
     bits = []
     if pos is not None:
-        bits.append(f"sitting at {pos * 100:.0f}% of its 85-day high")
+        bits.append(f"sitting at {pos * 100:.0f}% of its 52-week high")
     if trig is not None:
         bits.append(f"{trig * 100:.1f}% from the 20-day high")
     where = (", ".join(bits) + ". ") if bits else ""

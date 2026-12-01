@@ -30,7 +30,7 @@ TRAITS = {
     "to_trigger": "distance to breakout level",
     "coil_days": "sessions in a row as a coil",
     "base_days": "days near the high (of 60)",
-    "pos_hi": "% of 85-day high",
+    "pos_hi": "% of the coil-window high",
     "hi250": "% of 250-day high",
     "rsi": "RSI",
     "vol_ratio": "5d / 20d volume",
