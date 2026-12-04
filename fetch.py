@@ -27,6 +27,16 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+try:
+    # NSE's Akamai bot filter rejects Python/curl TLS fingerprints with 403
+    # (seen from 3 Dec 2026); curl_cffi presents Chrome's.
+    from curl_cffi import requests as cffi_requests
+    from curl_cffi.requests.exceptions import RequestException as CffiRequestException
+except ImportError:
+    cffi_requests = None
+    CffiRequestException = requests.RequestException
+NET_ERRORS = (requests.RequestException, CffiRequestException)
+
 _HERE = Path(__file__).resolve().parent
 _env_path = _HERE / ".env"
 if not _env_path.exists():
@@ -66,8 +76,12 @@ class NSESession:
         self.timeout = timeout
         self.retries = retries
         self.pause = pause
-        self.s = requests.Session()
-        self.s.headers.update(HEADERS)
+        if cffi_requests is not None:
+            self.s = cffi_requests.Session(impersonate="chrome")
+            self.s.headers.update({k: v for k, v in HEADERS.items() if k != "User-Agent"})
+        else:
+            self.s = requests.Session()
+            self.s.headers.update(HEADERS)
         self._warm()
 
     def _warm(self) -> None:
@@ -77,7 +91,7 @@ class NSESession:
             time.sleep(self.pause)
             self.s.get(f"{BASE}/all-reports", timeout=self.timeout)
             time.sleep(self.pause)
-        except requests.RequestException as exc:
+        except NET_ERRORS as exc:
             raise RuntimeError(
                 f"Could not reach {BASE}. Check connectivity / VPN / rate limits."
             ) from exc
@@ -101,7 +115,7 @@ class NSESession:
                 if r.status_code in (401, 403):
                     self._warm()
                 last = requests.HTTPError(f"{r.status_code} for {url}")
-            except requests.RequestException as exc:
+            except NET_ERRORS as exc:
                 last = exc
             time.sleep(self.pause * (attempt + 1) * 2)
         raise RuntimeError(f"Failed after {self.retries} attempts: {url}") from last
